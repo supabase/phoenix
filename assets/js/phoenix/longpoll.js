@@ -29,6 +29,7 @@ export default class LongPoll {
     this.reqs = new Set()
     this.awaitingBatchAck = false
     this.currentBatch = null
+    /** @type {ReturnType<typeof setTimeout> | null} */
     this.currentBatchTimer = null
     this.batchBuffer = []
     this.onopen = function (){ } // noop
