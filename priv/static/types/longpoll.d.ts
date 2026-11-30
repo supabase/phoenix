@@ -7,7 +7,8 @@ export default class LongPoll {
     reqs: Set<any>;
     awaitingBatchAck: boolean;
     currentBatch: any[] | null;
-    currentBatchTimer: NodeJS.Timeout | null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    currentBatchTimer: ReturnType<typeof setTimeout> | null;
     batchBuffer: any[];
     onopen: () => void;
     onerror: () => void;
