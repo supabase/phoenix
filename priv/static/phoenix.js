@@ -1596,6 +1596,12 @@ var Phoenix = (() => {
       clearTimeout(this.heartbeatTimeoutTimer);
     }
     onConnOpen() {
+      if (this.disconnecting) {
+        if (this.conn) {
+          this.conn.close();
+        }
+        return;
+      }
       if (this.hasLogger()) this.log("transport", `connected to ${this.endPointURL()}`);
       this.closeWasClean = false;
       this.disconnecting = false;
