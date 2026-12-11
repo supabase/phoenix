@@ -488,6 +488,69 @@ describe("with transports", function (){
 
       jest.useRealTimers()
     })
+
+    it("does not leave an open connection when it opens after disconnect() while still CONNECTING", function (){
+      // Mirrors React Native on Android: the transport ignores close() while CONNECTING and
+      // finishes the handshake anyway. teardown() closes the socket, but because close() was
+      // dropped the socket later reaches OPEN. waitForSocketClosed then gives up (~1.5s) and,
+      // since this.conn is still that same socket, nulls it and noops its handlers while it is
+      // actually OPEN. The result is a live, detached socket whose heartbeat can never resume.
+      const connections = []
+      const mockWebSocket = function StubWebSocketIgnoresCloseWhileConnecting(_url){
+        const conn = {
+          readyState: SOCKET_STATES.connecting,
+          get bufferedAmount(){ return 0 },
+          binaryType: "arraybuffer",
+          timeout: 20000,
+          onopen: null,
+          onerror: null,
+          onmessage: null,
+          onclose: null,
+          close(code, reason){
+            // close() is a no-op until the socket is OPEN (the Android behavior).
+            if(this.readyState === SOCKET_STATES.connecting){ return }
+            this.readyState = SOCKET_STATES.closing
+            setTimeout(() => {
+              this.readyState = SOCKET_STATES.closed
+              this.onclose && this.onclose({code: code || 1000, reason: reason || "", wasClean: true})
+            }, 0)
+          },
+          send(){},
+        }
+        connections.push(conn)
+        // The handshake completes shortly after, before teardown's ~1.5s give-up.
+        setTimeout(() => {
+          if(conn.readyState === SOCKET_STATES.connecting){
+            conn.readyState = SOCKET_STATES.open
+            conn.onopen && conn.onopen({})
+          }
+        }, 100)
+        return conn
+      }
+
+      jest.useFakeTimers()
+
+      socket = new Socket("/socket", {
+        heartbeatIntervalMs: 30000,
+        heartbeatTimeoutMs: 30000,
+        reconnectAfterMs: () => 999999,
+        transport: mockWebSocket,
+      })
+      socket.connect()
+      const disconnected = jest.fn()
+      socket.disconnect(disconnected) // called while the socket is still CONNECTING
+
+      // Let the handshake complete (onopen) and then run past the teardown give-up.
+      jest.advanceTimersByTime(3000)
+
+      // The socket that opened must have been closed, not left open and detached.
+      const openConns = connections.filter(c => c.readyState === SOCKET_STATES.open)
+      expect(openConns.length).toBe(0)
+      expect(socket.conn).toBeNull()
+      expect(disconnected).toHaveBeenCalled()
+
+      jest.useRealTimers()
+    })
   })
 
   describe("connectionState", function (){

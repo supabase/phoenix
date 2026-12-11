@@ -454,6 +454,15 @@ export default class Socket {
   }
 
   onConnOpen(){
+    // If a disconnect/teardown is already in progress, this connection only finished opening
+    // because the transport ignored the earlier close() while it was still CONNECTING (e.g. on
+    // React Native Android). It must not go live: joining channels and starting the heartbeat
+    // here leaves teardown to give up and null this.conn while the socket is OPEN, orphaning a
+    // live connection whose heartbeat never resumes. Close it so teardown sees a real close.
+    if(this.disconnecting){
+      if(this.conn){ this.conn.close() }
+      return
+    }
     if(this.hasLogger()) this.log("transport", `connected to ${this.endPointURL()}`)
     this.closeWasClean = false
     this.disconnecting = false
