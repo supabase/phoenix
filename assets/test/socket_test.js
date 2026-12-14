@@ -627,6 +627,59 @@ describe("with transports", function (){
 
       jest.useRealTimers()
     })
+
+    it("ignores late error and message events from a replaced connection", function (){
+      // After connect() -> disconnect() -> connect(), the first connection can still emit events.
+      // They must not reach the live socket: a stale error would otherwise count as a failure of the
+      // new connection and, with longPollFallbackMs set, replace a healthy transport with LongPoll.
+      const connections = []
+      const mockWebSocket = function StubWebSocketIgnoresCloseWhileConnecting(_url){
+        const conn = {
+          readyState: SOCKET_STATES.connecting,
+          get bufferedAmount(){ return 0 },
+          binaryType: "arraybuffer",
+          timeout: 20000,
+          onopen: null,
+          onerror: null,
+          onmessage: null,
+          onclose: null,
+          close(){ /* ignored while CONNECTING */ },
+          send(){},
+        }
+        connections.push(conn)
+        return conn
+      }
+
+      jest.useFakeTimers()
+
+      socket = new Socket("/socket", {
+        heartbeatIntervalMs: 30000,
+        heartbeatTimeoutMs: 30000,
+        reconnectAfterMs: () => 999999,
+        longPollFallbackMs: 10000,
+        transport: mockWebSocket,
+      })
+      const onError = jest.fn()
+      const onMessage = jest.fn()
+      socket.onError(onError)
+      socket.onMessage(onMessage)
+
+      socket.connect()        // conn A
+      socket.disconnect()
+      socket.connect()        // conn B, still CONNECTING
+      const [connA, connB] = connections
+      expect(socket.conn).toBe(connB)
+
+      connA.onerror(new Event("error"))
+      connA.onmessage({data: JSON.stringify([null, null, "room:lobby", "new_msg", {body: "stale"}])})
+
+      expect(socket.transport).toBe(mockWebSocket)   // no forced LongPoll fallback
+      expect(socket.conn).toBe(connB)
+      expect(onError).not.toHaveBeenCalled()
+      expect(onMessage).not.toHaveBeenCalled()
+
+      jest.useRealTimers()
+    })
   })
 
   describe("connectionState", function (){

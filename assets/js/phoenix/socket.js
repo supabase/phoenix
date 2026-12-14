@@ -397,8 +397,8 @@ export default class Socket {
     conn.binaryType = this.binaryType
     conn.timeout = this.longpollerTimeout
     conn.onopen = () => this.onConnOpen(conn)
-    conn.onerror = error => this.onConnError(error)
-    conn.onmessage = event => this.onConnMessage(event)
+    conn.onerror = error => this.onConnError(error, conn)
+    conn.onmessage = event => this.onConnMessage(event, conn)
     conn.onclose = event => this.onConnClose(event, conn)
   }
 
@@ -579,8 +579,13 @@ export default class Socket {
   /**
    * @private
    * @param {Event} error
+   * @param {object} [conn] the connection that errored (defaults to the current one)
    */
-  onConnError(error){
+  onConnError(error, conn = this.conn){
+    // A late error from a replaced connection is not a failure of the current one. Letting it
+    // through would error the channels and, with longPollFallbackMs, could force a fallback that
+    // closes a healthy connection.
+    if(conn !== this.conn){ return }
     if(this.hasLogger()) this.log("transport", "error", error)
     let transportBefore = this.transport
     let establishedBefore = this.establishedConnections
@@ -715,8 +720,10 @@ export default class Socket {
 
   /**
   * @param {MessageEvent<any>} rawMessage
+  * @param {object} [conn] the connection that received it (defaults to the current one)
   */
-  onConnMessage(rawMessage){
+  onConnMessage(rawMessage, conn = this.conn){
+    if(conn !== this.conn){ return } // a replaced connection must not deliver messages
     this.decode(rawMessage.data, msg => {
       let {topic, event, payload, ref, join_ref} = msg
       if(ref && ref === this.pendingHeartbeatRef){

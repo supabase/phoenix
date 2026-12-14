@@ -1227,6 +1227,7 @@ var Socket = class {
     this.defaultDecoder = serializer_default.decode.bind(serializer_default);
     this.closeWasClean = true;
     this.disconnecting = false;
+    this.endedConns = /* @__PURE__ */ new WeakSet();
     this.binaryType = opts.binaryType || "arraybuffer";
     this.connectClock = 1;
     this.pageHidden = false;
@@ -1510,13 +1511,14 @@ var Socket = class {
     if (this.authToken) {
       protocols = ["phoenix", `${AUTH_TOKEN_PREFIX}${btoa(this.authToken()).replace(/=/g, "")}`];
     }
-    this.conn = new this.transport(this.endPointURL(), protocols);
-    this.conn.binaryType = this.binaryType;
-    this.conn.timeout = this.longpollerTimeout;
-    this.conn.onopen = () => this.onConnOpen();
-    this.conn.onerror = (error) => this.onConnError(error);
-    this.conn.onmessage = (event) => this.onConnMessage(event);
-    this.conn.onclose = (event) => this.onConnClose(event);
+    const conn = new this.transport(this.endPointURL(), protocols);
+    this.conn = conn;
+    conn.binaryType = this.binaryType;
+    conn.timeout = this.longpollerTimeout;
+    conn.onopen = () => this.onConnOpen(conn);
+    conn.onerror = (error) => this.onConnError(error, conn);
+    conn.onmessage = (event) => this.onConnMessage(event, conn);
+    conn.onclose = (event) => this.onConnClose(event, conn);
   }
   getSession(key) {
     return this.sessionStore && this.sessionStore.getItem(key);
@@ -1574,10 +1576,13 @@ var Socket = class {
     clearTimeout(this.heartbeatTimer);
     clearTimeout(this.heartbeatTimeoutTimer);
   }
-  onConnOpen() {
-    if (this.disconnecting) {
-      if (this.conn) {
-        this.conn.close();
+  /**
+   * @param {object} [conn] the connection that opened (defaults to the current one)
+   */
+  onConnOpen(conn = this.conn) {
+    if (conn !== this.conn || this.endedConns.has(conn)) {
+      if (conn) {
+        conn.close();
       }
       return;
     }
@@ -1625,6 +1630,7 @@ var Socket = class {
       return callback && callback();
     }
     const connToClose = this.conn;
+    this.endedConns.add(connToClose);
     this.waitForBufferDone(connToClose, () => {
       if (code) {
         connToClose.close(code, reason || "");
@@ -1666,9 +1672,13 @@ var Socket = class {
     }, 150 * tries);
   }
   /**
-  * @param {CloseEvent} event
-  */
-  onConnClose(event) {
+   * @param {CloseEvent} event
+   * @param {object} [conn] the connection that closed (defaults to the current one)
+   */
+  onConnClose(event, conn = this.conn) {
+    if (conn !== this.conn) {
+      return;
+    }
     if (this.conn) this.conn.onclose = () => {
     };
     if (this.hasLogger()) this.log("transport", "close", event);
@@ -1682,8 +1692,12 @@ var Socket = class {
   /**
    * @private
    * @param {Event} error
+   * @param {object} [conn] the connection that errored (defaults to the current one)
    */
-  onConnError(error) {
+  onConnError(error, conn = this.conn) {
+    if (conn !== this.conn) {
+      return;
+    }
     if (this.hasLogger()) this.log("transport", "error", error);
     let transportBefore = this.transport;
     let establishedBefore = this.establishedConnections;
@@ -1815,8 +1829,12 @@ var Socket = class {
   }
   /**
   * @param {MessageEvent<any>} rawMessage
+  * @param {object} [conn] the connection that received it (defaults to the current one)
   */
-  onConnMessage(rawMessage) {
+  onConnMessage(rawMessage, conn = this.conn) {
+    if (conn !== this.conn) {
+      return;
+    }
     this.decode(rawMessage.data, (msg) => {
       let { topic, event, payload, ref, join_ref } = msg;
       if (ref && ref === this.pendingHeartbeatRef) {
