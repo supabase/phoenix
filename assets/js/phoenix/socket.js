@@ -79,6 +79,10 @@ export default class Socket {
     this.closeWasClean = true
     /** @type{boolean} */
     this.disconnecting = false
+    // Connections handed to teardown(). They must never go live, even if the transport ignored
+    // close() while CONNECTING and finishes the handshake later (e.g. React Native on Android).
+    /** @type{WeakSet<object>} */
+    this.endedConns = new WeakSet()
     /** @type{BinaryType} */
     this.binaryType = opts.binaryType || "arraybuffer"
     /** @type{number} */
@@ -388,13 +392,14 @@ export default class Socket {
     if(this.authToken){
       protocols = ["phoenix", `${AUTH_TOKEN_PREFIX}${btoa(this.authToken()).replace(/=/g, "")}`]
     }
-    this.conn = new this.transport(this.endPointURL(), protocols)
-    this.conn.binaryType = this.binaryType
-    this.conn.timeout = this.longpollerTimeout
-    this.conn.onopen = () => this.onConnOpen()
-    this.conn.onerror = error => this.onConnError(error)
-    this.conn.onmessage = event => this.onConnMessage(event)
-    this.conn.onclose = event => this.onConnClose(event)
+    const conn = new this.transport(this.endPointURL(), protocols)
+    this.conn = conn
+    conn.binaryType = this.binaryType
+    conn.timeout = this.longpollerTimeout
+    conn.onopen = () => this.onConnOpen(conn)
+    conn.onerror = error => this.onConnError(error, conn)
+    conn.onmessage = event => this.onConnMessage(event, conn)
+    conn.onclose = event => this.onConnClose(event, conn)
   }
 
   getSession(key){ return this.sessionStore && this.sessionStore.getItem(key) }
@@ -453,7 +458,18 @@ export default class Socket {
     clearTimeout(this.heartbeatTimeoutTimer)
   }
 
-  onConnOpen(){
+  /**
+   * @param {object} [conn] the connection that opened (defaults to the current one)
+   */
+  onConnOpen(conn = this.conn){
+    // A connection that is no longer current, or that teardown() is closing, only finished
+    // opening because the transport ignored close() while CONNECTING. It must not go live:
+    // joining channels and starting the heartbeat on it would orphan an OPEN socket once
+    // teardown gives up. Close that connection, never the current one.
+    if(conn !== this.conn || this.endedConns.has(conn)){
+      if(conn){ conn.close() }
+      return
+    }
     if(this.hasLogger()) this.log("transport", `connected to ${this.endPointURL()}`)
     this.closeWasClean = false
     this.disconnecting = false
@@ -501,6 +517,7 @@ export default class Socket {
     // If someone calls connect before we finish tearing down,
     // we create a new connection, but we still want to finish tearing down the old one.
     const connToClose = this.conn
+    this.endedConns.add(connToClose)
 
     this.waitForBufferDone(connToClose, () => {
       if(code){ connToClose.close(code, reason || "") } else { connToClose.close() }
@@ -542,9 +559,13 @@ export default class Socket {
   }
 
   /**
-  * @param {CloseEvent} event
-  */
-  onConnClose(event){
+   * @param {CloseEvent} event
+   * @param {object} [conn] the connection that closed (defaults to the current one)
+   */
+  onConnClose(event, conn = this.conn){
+    // A late close from a connection that has already been replaced must not disable the current
+    // connection's close handler or report the current connection as closed.
+    if(conn !== this.conn){ return }
     if(this.conn) this.conn.onclose = () => {} // noop to prevent recursive calls in teardown
     if(this.hasLogger()) this.log("transport", "close", event)
     this.triggerChanError(event)
@@ -558,8 +579,13 @@ export default class Socket {
   /**
    * @private
    * @param {Event} error
+   * @param {object} [conn] the connection that errored (defaults to the current one)
    */
-  onConnError(error){
+  onConnError(error, conn = this.conn){
+    // A late error from a replaced connection is not a failure of the current one. Letting it
+    // through would error the channels and, with longPollFallbackMs, could force a fallback that
+    // closes a healthy connection.
+    if(conn !== this.conn){ return }
     if(this.hasLogger()) this.log("transport", "error", error)
     let transportBefore = this.transport
     let establishedBefore = this.establishedConnections
@@ -694,8 +720,10 @@ export default class Socket {
 
   /**
   * @param {MessageEvent<any>} rawMessage
+  * @param {object} [conn] the connection that received it (defaults to the current one)
   */
-  onConnMessage(rawMessage){
+  onConnMessage(rawMessage, conn = this.conn){
+    if(conn !== this.conn){ return } // a replaced connection must not deliver messages
     this.decode(rawMessage.data, msg => {
       let {topic, event, payload, ref, join_ref} = msg
       if(ref && ref === this.pendingHeartbeatRef){

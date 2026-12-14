@@ -47,6 +47,8 @@ export default class Socket {
     closeWasClean: boolean;
     /** @type{boolean} */
     disconnecting: boolean;
+    /** @type{WeakSet<object>} */
+    endedConns: WeakSet<object>;
     /** @type{BinaryType} */
     binaryType: BinaryType;
     /** @type{number} */
@@ -196,7 +198,10 @@ export default class Socket {
     storeSession(key: any, val: any): void;
     connectWithFallback(fallbackTransport: any, fallbackThreshold?: number): void;
     clearHeartbeats(): void;
-    onConnOpen(): void;
+    /**
+     * @param {object} [conn] the connection that opened (defaults to the current one)
+     */
+    onConnOpen(conn?: object): void;
     /**
      * @private
      */
@@ -206,12 +211,14 @@ export default class Socket {
     waitForBufferDone(conn: any, callback: any, tries?: number): void;
     waitForSocketClosed(conn: any, callback: any, tries?: number): void;
     /**
-    * @param {CloseEvent} event
-    */
-    onConnClose(event: CloseEvent): void;
+     * @param {CloseEvent} event
+     * @param {object} [conn] the connection that closed (defaults to the current one)
+     */
+    onConnClose(event: CloseEvent, conn?: object): void;
     /**
      * @private
      * @param {Event} error
+     * @param {object} [conn] the connection that errored (defaults to the current one)
      */
     private onConnError;
     /**
@@ -260,8 +267,9 @@ export default class Socket {
     flushSendBuffer(): void;
     /**
     * @param {MessageEvent<any>} rawMessage
+    * @param {object} [conn] the connection that received it (defaults to the current one)
     */
-    onConnMessage(rawMessage: MessageEvent<any>): void;
+    onConnMessage(rawMessage: MessageEvent<any>, conn?: object): void;
     /**
      * @private
      * @template {keyof SocketStateChangeCallbacks} K
