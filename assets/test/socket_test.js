@@ -551,6 +551,82 @@ describe("with transports", function (){
 
       jest.useRealTimers()
     })
+
+    it.each([
+      ["ignores close() while CONNECTING", true],
+      ["honours close() while CONNECTING", false],
+    ])("reconnects cleanly on connect() -> disconnect() -> connect() when the transport %s", function (_label, ignoreCloseWhileConnecting){
+      // A connect() issued while a disconnect is still tearing down the previous connection must
+      // end with exactly one live connection: the new one. The earlier connection must be closed
+      // when it opens, and its late events must not touch the new connection.
+      const connections = []
+      const mockWebSocket = function StubWebSocket(_url){
+        const conn = {
+          readyState: SOCKET_STATES.connecting,
+          get bufferedAmount(){ return 0 },
+          binaryType: "arraybuffer",
+          timeout: 20000,
+          onopen: null,
+          onerror: null,
+          onmessage: null,
+          onclose: null,
+          close(code, reason){
+            if(this.readyState === SOCKET_STATES.closed || this.readyState === SOCKET_STATES.closing){ return }
+            if(this.readyState === SOCKET_STATES.connecting && ignoreCloseWhileConnecting){ return }
+            this.readyState = SOCKET_STATES.closing
+            setTimeout(() => {
+              this.readyState = SOCKET_STATES.closed
+              this.onclose && this.onclose({code: code || 1000, reason: reason || "", wasClean: true})
+            }, 0)
+          },
+          send(){},
+        }
+        connections.push(conn)
+        setTimeout(() => {
+          if(conn.readyState === SOCKET_STATES.connecting){
+            conn.readyState = SOCKET_STATES.open
+            conn.onopen && conn.onopen({})
+          }
+        }, 100)
+        return conn
+      }
+
+      jest.useFakeTimers()
+
+      socket = new Socket("/socket", {
+        heartbeatIntervalMs: 30000,
+        heartbeatTimeoutMs: 30000,
+        reconnectAfterMs: () => 999999,
+        transport: mockWebSocket,
+      })
+      socket.connect()        // conn A
+      socket.disconnect()     // A is still CONNECTING
+      socket.connect()        // conn B, while A is being torn down
+
+      jest.advanceTimersByTime(3000)
+
+      const [connA, connB] = connections
+      expect(connections.length).toBe(2)
+      expect(connA.readyState).not.toBe(SOCKET_STATES.open)
+      expect(connB.readyState).toBe(SOCKET_STATES.open)
+      expect(socket.conn).toBe(connB)
+      expect(socket.isConnected()).toBe(true)
+
+      // A later connect() is a no-op on the live connection, not a stuck early return.
+      socket.connect()
+      expect(connections.length).toBe(2)
+      expect(socket.conn).toBe(connB)
+
+      // connA's late close must not have disabled connB's close handling: when connB drops,
+      // the socket still reports the close.
+      const onClose = jest.fn()
+      socket.onClose(onClose)
+      connB.close(4000, "server went away")
+      jest.advanceTimersByTime(10)
+      expect(onClose).toHaveBeenCalledTimes(1)
+
+      jest.useRealTimers()
+    })
   })
 
   describe("connectionState", function (){
