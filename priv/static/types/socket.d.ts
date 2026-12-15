@@ -47,8 +47,8 @@ export default class Socket {
     closeWasClean: boolean;
     /** @type{boolean} */
     disconnecting: boolean;
-    /** @type{BinaryType} */
-    binaryType: BinaryType;
+    /** @type{NonNullable<SocketOptions["binaryType"]>} */
+    binaryType: NonNullable<SocketOptions["binaryType"]>;
     /** @type{number} */
     connectClock: number;
     /** @type{boolean} */
@@ -206,9 +206,9 @@ export default class Socket {
     waitForBufferDone(conn: any, callback: any, tries?: number): void;
     waitForSocketClosed(conn: any, callback: any, tries?: number): void;
     /**
-    * @param {CloseEvent} event
+    * @param {Parameters<SocketOnClose>[0]} event
     */
-    onConnClose(event: CloseEvent): void;
+    onConnClose(event: Parameters<SocketOnClose>[0]): void;
     /**
      * @private
      * @param {Event} error
@@ -259,9 +259,9 @@ export default class Socket {
     sendHeartbeat(): void;
     flushSendBuffer(): void;
     /**
-    * @param {MessageEvent<any>} rawMessage
+    * @param {MessageEvent} rawMessage
     */
-    onConnMessage(rawMessage: MessageEvent<any>): void;
+    onConnMessage(rawMessage: MessageEvent): void;
     /**
      * @private
      * @template {keyof SocketStateChangeCallbacks} K
@@ -277,6 +277,7 @@ import Channel from "./channel";
 import type { SocketTransport } from "./types";
 import type { Encode } from "./types";
 import type { Decode } from "./types";
+import type { SocketOptions } from "./types";
 import type { HeartbeatCallback } from "./types";
 import type { Params } from "./types";
 import type { Vsn } from "./types";
@@ -287,5 +288,4 @@ import type { SocketOnClose } from "./types";
 import type { SocketOnError } from "./types";
 import type { SocketOnMessage } from "./types";
 import type { Message } from "./types";
-import type { SocketOptions } from "./types";
 //# sourceMappingURL=socket.d.ts.map

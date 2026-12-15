@@ -79,7 +79,7 @@ export default class Socket {
     this.closeWasClean = true
     /** @type{boolean} */
     this.disconnecting = false
-    /** @type{BinaryType} */
+    /** @type{NonNullable<SocketOptions["binaryType"]>} */
     this.binaryType = opts.binaryType || "arraybuffer"
     /** @type{number} */
     this.connectClock = 1
@@ -542,7 +542,7 @@ export default class Socket {
   }
 
   /**
-  * @param {CloseEvent} event
+  * @param {Parameters<SocketOnClose>[0]} event
   */
   onConnClose(event){
     if(this.conn) this.conn.onclose = () => {} // noop to prevent recursive calls in teardown
@@ -693,7 +693,7 @@ export default class Socket {
   }
 
   /**
-  * @param {MessageEvent<any>} rawMessage
+  * @param {MessageEvent} rawMessage
   */
   onConnMessage(rawMessage){
     this.decode(rawMessage.data, msg => {

@@ -79,7 +79,7 @@
  * SOCKET
  * @typedef {(typeof WebSocket | typeof LongPoll)} SocketTransport
  * @typedef {() => void} SocketOnOpen
- * @typedef {(event: CloseEvent) => void} SocketOnClose
+ * @typedef {(event: Parameters<NonNullable<WebSocket["onclose"]>>[0]) => void} SocketOnClose
  * @typedef {(error: Event, transportBefore: SocketTransport, establishedBefore: number) => void} SocketOnError
  * @typedef {(rawMessage: Message<unknown>) => void} SocketOnMessage
  * @typedef {({
@@ -158,7 +158,7 @@
  * @property {Closure<string>} [authToken] - the optional authentication token to be exposed on the server
  * under the `:auth_token` connect_info key. Can be a string or a function that returns a string.
  *
- * @property {BinaryType} [binaryType] - The binary type to use for binary WebSocket frames.
+ * @property {"arraybuffer" | "blob"} [binaryType] - The binary type to use for binary WebSocket frames.
  *
  * Defaults to "arraybuffer"
  *

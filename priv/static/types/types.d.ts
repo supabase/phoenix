@@ -116,7 +116,7 @@ export type SocketOnOpen = () => void;
 /**
  * SOCKET
  */
-export type SocketOnClose = (event: CloseEvent) => void;
+export type SocketOnClose = (event: Parameters<NonNullable<WebSocket["onclose"]>>[0]) => void;
 /**
  * SOCKET
  */
@@ -245,7 +245,7 @@ export type SocketOptions = {
      *
      * Defaults to "arraybuffer"
      */
-    binaryType?: BinaryType | undefined;
+    binaryType?: "arraybuffer" | "blob" | undefined;
     /**
      * - The serializer's protocol version to send on connect.
      *

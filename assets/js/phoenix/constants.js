@@ -1,4 +1,6 @@
+/** @type {typeof globalThis extends { self: infer S } ? S | null : null} */
 export const globalSelf = typeof self !== "undefined" ? self : null
+/** @type {typeof globalThis extends { window: infer W } ? W | null : null} */
 export const phxWindow = typeof window !== "undefined" ? window : null
 export const global = globalSelf || phxWindow || globalThis
 export const DEFAULT_VSN = "2.0.0"

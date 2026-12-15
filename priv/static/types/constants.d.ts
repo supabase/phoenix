@@ -1,5 +1,11 @@
-export const globalSelf: (Window & typeof globalThis) | null;
-export const phxWindow: (Window & typeof globalThis) | null;
+/** @type {typeof globalThis extends { self: infer S } ? S | null : null} */
+export const globalSelf: typeof globalThis extends {
+    self: infer S;
+} ? S | null : null;
+/** @type {typeof globalThis extends { window: infer W } ? W | null : null} */
+export const phxWindow: typeof globalThis extends {
+    window: infer W;
+} ? W | null : null;
 export const global: typeof globalThis;
 export const DEFAULT_VSN: "2.0.0";
 export const DEFAULT_TIMEOUT: 10000;
