@@ -143,6 +143,289 @@ describe("with transports", function (){
 
       expect(teardownSpy).not.toHaveBeenCalled()
     })
+
+    describe("late close event on a torn-down socket", function (){
+      let made
+      class FakeSocket {
+        constructor(){
+          this.readyState = SOCKET_STATES.connecting
+          this.bufferedAmount = 0
+          this.joins = 0
+          this.onopen = null
+          this.onerror = null
+          this.onmessage = null
+          this.onclose = null
+          made.push(this)
+        }
+        open(){
+          this.readyState = SOCKET_STATES.open
+          this.onopen && this.onopen({})
+        }
+        send(data){
+          const [joinRef, ref, topic, event] = JSON.parse(data)
+          if(event === "phx_join"){ this.joins++ }
+          const reply = [joinRef, ref, topic, "phx_reply", {status: "ok", response: {}}]
+          this.onmessage && this.onmessage({data: JSON.stringify(reply)})
+        }
+        close(){
+          if(this.readyState < SOCKET_STATES.closing){
+            this.readyState = SOCKET_STATES.closing
+          }
+        }
+        deliverClose(){
+          this.onclose && this.onclose({code: 1006, reason: "", wasClean: false})
+        }
+      }
+
+      const setVisibility = (state) => {
+        Object.defineProperty(document, "visibilityState", {value: state, writable: true})
+        window.dispatchEvent(new Event("visibilitychange"))
+      }
+
+      beforeEach(function (){
+        made = []
+        setVisibility("visible")
+      })
+
+      afterEach(function (){
+        socket?.disconnect()
+        socket?.clearHeartbeats()
+        jest.useRealTimers()
+        setVisibility("visible")
+      })
+
+      it("errors channels and rejoins on the new socket when close arrives after visibilitychange", function (){
+        socket = new Socket("/socket", {transport: FakeSocket})
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+        channel.join()
+
+        expect(first.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+
+        setVisibility("hidden")
+        first.readyState = SOCKET_STATES.closed // closed, but its close event is still to come
+        setVisibility("visible") // tears down first and creates second
+        first.deliverClose()
+
+        expect(made.length).toBe(2)
+        expect(channel.state).toBe("errored")
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        expect(errorSpy).toHaveBeenCalledWith(new Error("connection closed"))
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+      })
+
+      it("preserves the close event and does not double-error when close arrives before visibilitychange", function (){
+        socket = new Socket("/socket", {transport: FakeSocket})
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+        channel.join()
+
+        setVisibility("hidden")
+        first.readyState = SOCKET_STATES.closed
+        first.deliverClose()
+        setVisibility("visible")
+
+        expect(made.length).toBe(2)
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        expect(errorSpy).toHaveBeenCalledWith({code: 1006, reason: "", wasClean: false})
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+      })
+
+      it("errors joining channels whose join was already sent on the torn-down socket", function (){
+        class SilentFakeSocket extends FakeSocket {
+          send(data){
+            const [, , , event] = JSON.parse(data)
+            if(event === "phx_join"){ this.joins++ }
+          }
+        }
+        socket = new Socket("/socket", {transport: SilentFakeSocket})
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+        channel.join()
+
+        expect(first.joins).toBe(1)
+        expect(channel.state).toBe("joining")
+
+        setVisibility("hidden")
+        first.readyState = SOCKET_STATES.closed
+        setVisibility("visible")
+        first.deliverClose()
+
+        expect(channel.state).toBe("errored")
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        expect(errorSpy).toHaveBeenCalledWith(new Error("connection closed"))
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joining")
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+      })
+
+      it("does not error channels when tearing down a connection that never opened", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket})
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+
+        socket.connect()
+        channel.join()
+        const first = made[0]
+
+        expect(first.readyState).toBe(SOCKET_STATES.connecting)
+        expect(channel.state).toBe("joining")
+
+        socket.teardown(() => socket.connect())
+        jest.advanceTimersByTime(2500)
+
+        expect(errorSpy).not.toHaveBeenCalled()
+        expect(channel.state).toBe("joining")
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+      })
+
+      it("clears heartbeats on teardown when the close event arrives late", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket, heartbeatIntervalMs: 30000})
+        const sendHeartbeatSpy = jest.spyOn(socket, "sendHeartbeat")
+        const heartbeatTimeoutSpy = jest.spyOn(socket, "heartbeatTimeout")
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+        socket.sendHeartbeat()
+        sendHeartbeatSpy.mockClear()
+        const pendingRef = socket.pendingHeartbeatRef
+
+        // Keep readyState in CLOSING so waitForSocketClosed stays async while a heartbeat reply arrives
+        socket.disconnect()
+        first.onmessage?.({data: JSON.stringify([null, pendingRef, "phoenix", "phx_reply", {status: "ok", response: {}}])})
+        jest.advanceTimersByTime(2500)
+        first.deliverClose()
+
+        jest.advanceTimersByTime(60000)
+
+        expect(sendHeartbeatSpy).not.toHaveBeenCalled()
+        expect(heartbeatTimeoutSpy).not.toHaveBeenCalled()
+      })
+
+      it("does not error or double-join a channel joined during reconnect backoff after a normal close", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket, reconnectAfterMs: () => 1000})
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+
+        first.readyState = SOCKET_STATES.closed
+        first.deliverClose()
+
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+        channel.join()
+
+        expect(channel.state).toBe("joining")
+
+        jest.advanceTimersByTime(1000)
+
+        expect(made.length).toBe(2)
+        expect(errorSpy).not.toHaveBeenCalled()
+        expect(channel.state).toBe("joining")
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+        expect(errorSpy).not.toHaveBeenCalled()
+      })
+
+      it("does not error channels when a connection fails and closes before opening", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket})
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+
+        socket.connect()
+        channel.join()
+        const first = made[0]
+
+        first.readyState = SOCKET_STATES.closed
+        socket.teardown(() => socket.connect())
+        jest.advanceTimersByTime(2500)
+
+        expect(errorSpy).not.toHaveBeenCalled()
+        expect(channel.state).toBe("joining")
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+      })
+
+      it("clears heartbeatTimeoutTimer when connect() swaps the connection mid-teardown", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket, heartbeatIntervalMs: 30000})
+        const sendHeartbeatSpy = jest.spyOn(socket, "sendHeartbeat")
+        const heartbeatTimeoutSpy = jest.spyOn(socket, "heartbeatTimeout")
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+        socket.sendHeartbeat()
+        sendHeartbeatSpy.mockClear()
+
+        // Keep first in CLOSING so teardown stays pending when connect() replaces this.conn
+        socket.disconnect()
+        socket.connect()
+        const second = made[1]
+
+        expect(socket.conn).toBe(second)
+
+        jest.advanceTimersByTime(60000)
+
+        expect(socket.conn).toBe(second)
+        expect(heartbeatTimeoutSpy).not.toHaveBeenCalled()
+        expect(sendHeartbeatSpy).not.toHaveBeenCalled()
+      })
+    })
   })
 
   describe("protocol", function (){
