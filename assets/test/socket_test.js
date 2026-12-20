@@ -342,6 +342,89 @@ describe("with transports", function (){
         expect(sendHeartbeatSpy).not.toHaveBeenCalled()
         expect(heartbeatTimeoutSpy).not.toHaveBeenCalled()
       })
+
+      it("does not error or double-join a channel joined during reconnect backoff after a normal close", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket, reconnectAfterMs: () => 1000})
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+
+        first.readyState = SOCKET_STATES.closed
+        first.deliverClose()
+
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+        channel.join()
+
+        expect(channel.state).toBe("joining")
+
+        jest.advanceTimersByTime(1000)
+
+        expect(made.length).toBe(2)
+        expect(errorSpy).not.toHaveBeenCalled()
+        expect(channel.state).toBe("joining")
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+        expect(errorSpy).not.toHaveBeenCalled()
+      })
+
+      it("does not error channels when a connection fails and closes before opening", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket})
+        const channel = socket.channel("room")
+        const errorSpy = jest.fn()
+        channel.onError(errorSpy)
+
+        socket.connect()
+        channel.join()
+        const first = made[0]
+
+        first.readyState = SOCKET_STATES.closed
+        socket.teardown(() => socket.connect())
+        jest.advanceTimersByTime(2500)
+
+        expect(errorSpy).not.toHaveBeenCalled()
+        expect(channel.state).toBe("joining")
+
+        const second = made[1]
+        second.open()
+
+        expect(second.joins).toBe(1)
+        expect(channel.state).toBe("joined")
+      })
+
+      it("clears heartbeatTimeoutTimer when connect() swaps the connection mid-teardown", function (){
+        jest.useFakeTimers()
+        socket = new Socket("/socket", {transport: FakeSocket, heartbeatIntervalMs: 30000})
+        const sendHeartbeatSpy = jest.spyOn(socket, "sendHeartbeat")
+        const heartbeatTimeoutSpy = jest.spyOn(socket, "heartbeatTimeout")
+
+        socket.connect()
+        const first = made[0]
+        first.open()
+        socket.sendHeartbeat()
+        sendHeartbeatSpy.mockClear()
+
+        // Keep first in CLOSING so teardown stays pending when connect() replaces this.conn
+        socket.disconnect()
+        socket.connect()
+        const second = made[1]
+
+        expect(socket.conn).toBe(second)
+
+        jest.advanceTimersByTime(60000)
+
+        expect(socket.conn).toBe(second)
+        expect(heartbeatTimeoutSpy).not.toHaveBeenCalled()
+        expect(sendHeartbeatSpy).not.toHaveBeenCalled()
+      })
     })
   })
 

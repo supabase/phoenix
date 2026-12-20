@@ -52,6 +52,8 @@ export default class Socket {
     this.transport = opts.transport || global.WebSocket || LongPoll
     /** @type{InstanceType<SocketTransport> | undefined | null} */
     this.conn = undefined
+    /** @type{WeakMap<object, {opened: boolean, closeHandled: boolean}>} */
+    this.connStates = new WeakMap()
     /** @type{boolean} */
     this.primaryPassedHealthCheck = false
     /** @type{number | undefined} */
@@ -388,13 +390,22 @@ export default class Socket {
     if(this.authToken){
       protocols = ["phoenix", `${AUTH_TOKEN_PREFIX}${btoa(this.authToken()).replace(/=/g, "")}`]
     }
-    this.conn = new this.transport(this.endPointURL(), protocols)
+    const conn = new this.transport(this.endPointURL(), protocols)
+    const connState = {opened: false, closeHandled: false}
+    this.conn = conn
+    this.connStates.set(conn, connState)
     this.conn.binaryType = this.binaryType
     this.conn.timeout = this.longpollerTimeout
-    this.conn.onopen = () => this.onConnOpen()
+    this.conn.onopen = () => {
+      connState.opened = true
+      this.onConnOpen()
+    }
     this.conn.onerror = error => this.onConnError(error)
     this.conn.onmessage = event => this.onConnMessage(event)
-    this.conn.onclose = event => this.onConnClose(event)
+    this.conn.onclose = event => {
+      connState.closeHandled = true
+      this.onConnClose(event)
+    }
   }
 
   getSession(key){ return this.sessionStore && this.sessionStore.getItem(key) }
@@ -501,16 +512,17 @@ export default class Socket {
     // If someone calls connect before we finish tearing down,
     // we create a new connection, but we still want to finish tearing down the old one.
     const connToClose = this.conn
-    // onConnClose will not run if the close event arrives after teardown clears handlers,
-    // so stop heartbeats here before waiting for the transport to close.
+    // Clear heartbeats before waiting to close so a pending heartbeatTimeoutTimer cannot fire
+    // against a replacement socket if connect() swaps this.conn mid-teardown and skips the branch below.
     this.clearHeartbeats()
 
     this.waitForBufferDone(connToClose, () => {
-      const wasOpened = connToClose.readyState !== SOCKET_STATES.connecting
       if(code){ connToClose.close(code, reason || "") } else { connToClose.close() }
 
       this.waitForSocketClosed(connToClose, () => {
         if(this.conn === connToClose){
+          const state = this.connStates.get(connToClose)
+          const closeStillPending = !!state && state.opened && !state.closeHandled
           this.conn.onopen = function (){ } // noop
           this.conn.onerror = function (){ } // noop
           this.conn.onmessage = function (){ } // noop
@@ -520,7 +532,7 @@ export default class Socket {
           this.conn = null
           // Channels using this connection need to transition to errored when the close event arrives
           // after onclose was replaced above, so they rejoin on the next connection.
-          if(wasOpened){
+          if(closeStillPending){
             this.triggerChanError(new Error("connection closed"))
           }
         }
