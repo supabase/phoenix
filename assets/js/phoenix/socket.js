@@ -501,8 +501,12 @@ export default class Socket {
     // If someone calls connect before we finish tearing down,
     // we create a new connection, but we still want to finish tearing down the old one.
     const connToClose = this.conn
+    // onConnClose will not run if the close event arrives after teardown clears handlers,
+    // so stop heartbeats here before waiting for the transport to close.
+    this.clearHeartbeats()
 
     this.waitForBufferDone(connToClose, () => {
+      const wasOpened = connToClose.readyState !== SOCKET_STATES.connecting
       if(code){ connToClose.close(code, reason || "") } else { connToClose.close() }
 
       this.waitForSocketClosed(connToClose, () => {
@@ -511,7 +515,14 @@ export default class Socket {
           this.conn.onerror = function (){ } // noop
           this.conn.onmessage = function (){ } // noop
           this.conn.onclose = function (){ } // noop
+          // A heartbeat reply arriving while waiting to close can re-arm heartbeatTimer before onmessage is cleared.
+          this.clearHeartbeats()
           this.conn = null
+          // Channels using this connection need to transition to errored when the close event arrives
+          // after onclose was replaced above, so they rejoin on the next connection.
+          if(wasOpened){
+            this.triggerChanError(new Error("connection closed"))
+          }
         }
 
         callback && callback()
